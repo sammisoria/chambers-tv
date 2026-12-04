@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Dungeon Controller</title>
+  <script src="peerjs.min.js"></script>
+  <style>
+    body { margin: 0; background: #12121a; color: white; font-family: system-ui, sans-serif; padding: 20px; display: flex; flex-direction: column; gap: 15px; }
+    input, textarea, button { width: 100%; box-sizing: border-box; padding: 14px; border-radius: 10px; border: none; font-size: 16px; }
+    input, textarea { background: #222230; color: white; }
+    button { background: #6c5ce7; color: white; font-weight: bold; cursor: pointer; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h2>⚔️ Adventure Controller</h2>
+  <div id="phone-status" style="font-size: 14px; color: #fdcb6e;"></div>
+
+  <div id="join-screen">
+    <input id="room-input" placeholder="4-Letter Room Code" style="text-transform:uppercase; margin-bottom:10px" />
+    <input id="name-input" placeholder="Your Character Name" style="margin-bottom:10px" />
+    <button onclick="connectToTV()">Join Game</button>
+  </div>
+
+  <div id="play-screen" class="hidden">
+    <p style="color:#55efc4">🟢 Connected to TV!</p>
+    <textarea id="prompt-box" rows="4" placeholder="What do you do? (e.g. 'I shoot a fire arrow at the oil barrel next to the goblin!')"></textarea>
+    <button onclick="sendAction()" style="margin-top:10px; background:#00b894">Send Action to TV</button>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('room')) document.getElementById('room-input').value = params.get('room');
+
+    let conn;
+    function connectToTV() {
+      const status = document.getElementById('phone-status');
+      if (typeof Peer === 'undefined') {
+        status.innerText = '❌ Missing peerjs.min.js!';
+        return;
+      }
+
+      const room = document.getElementById('room-input').value.trim().toUpperCase();
+      const name = document.getElementById('name-input').value.trim() || 'Adventurer';
+      if (!room) return alert('Enter the room code from the TV!');
+
+      status.innerText = '⏳ Connecting to TV...';
+      const peer = new Peer();
+
+      peer.on('open', () => {
+        conn = peer.connect(`aidnd-${room}`);
+        conn.on('open', () => {
+          status.innerText = '';
+          conn.send({ type: 'JOIN', name });
+          document.getElementById('join-screen').classList.add('hidden');
+          document.getElementById('play-screen').classList.remove('hidden');
+        });
+      });
+
+      peer.on('error', err => {
+        status.innerText = `❌ Connection Error: ${err.type} (Check room code)`;
+        status.style.color = '#ff7675';
+      });
+    }
+
+    function sendAction() {
+      const box = document.getElementById('prompt-box');
+      const text = box.value.trim();
+      if (!text) return;
+      const name = document.getElementById('name-input').value.trim() || 'Adventurer';
+      conn.send({ type: 'PROMPT', name, text });
+      box.value = '';
+    }
+  </script>
+</body>
+</html>

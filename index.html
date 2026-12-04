@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>AI Dungeon TV Host</title>
+  <script src="peerjs.min.js"></script>
+  <style>
+    body { margin: 0; background: #111; color: #fff; font-family: system-ui, sans-serif; display: flex; height: 100vh; overflow: hidden; }
+    #game-container { flex: 1; display: flex; justify-content: center; align-items: center; background: #0a0a0f; }
+    canvas { background: #161622; border: 3px solid #2e2e3e; border-radius: 10px; box-shadow: 0 0 30px rgba(0,0,0,0.8); }
+    #sidebar { width: 380px; background: #1a1a24; padding: 20px; display: flex; flex-direction: column; gap: 15px; border-left: 2px solid #2e2e3e; }
+    input { padding: 10px; border-radius: 6px; border: none; font-size: 14px; background: #2a2a38; color: white; width: 100%; box-sizing: border-box; }
+    #log { flex: 1; background: #12121a; padding: 12px; border-radius: 8px; overflow-y: auto; font-size: 15px; line-height: 1.5; border: 1px solid #2e2e3e; }
+    .badge { background: #00b894; padding: 4px 10px; border-radius: 4px; font-weight: bold; letter-spacing: 2px; }
+    .url-box { background: #12121a; padding: 8px 10px; border-radius: 6px; font-size: 12px; color: #74b9ff; word-break: break-all; border: 1px solid #2e2e3e; }
+  </style>
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="map" width="640" height="640"></canvas>
+  </div>
+
+  <div id="sidebar">
+    <h2>Room: <span id="room-code" class="badge">...</span></h2>
+    <div id="conn-status" style="font-size: 13px; color: #fdcb6e;">Connecting to lobby...</div>
+
+    <div>
+      <small style="color:#aaa">Share this link with friends:</small>
+      <div id="share-url" class="url-box"></div>
+    </div>
+
+    <div>
+      <small style="color:#aaa">Local Ollama Model:</small>
+      <input type="text" id="model-name" value="llama3.1" />
+    </div>
+
+    <div><strong>Players Connected:</strong> <span id="player-list">None</span></div>
+    <div id="log"><em>Ready! Waiting for players to join...</em></div>
+  </div>
+
+  <script>
+    // 1. ROOM CODE & CLEAN SHARE LINK
+    const roomCode = Math.random().toString(36).substring(2, 6).toUpperCase();
+    document.getElementById('room-code').innerText = roomCode;
+
+    const baseUrl = window.location.href.split('?')[0].replace(/index\.html$/, '');
+    const joinUrl = `${baseUrl}${baseUrl.endsWith('/') ? '' : '/'}play.html?room=${roomCode}`;
+    document.getElementById('share-url').innerText = joinUrl;
+
+    // 2. PEERJS CONNECTION (USING LOCAL peerjs.min.js)
+    const statusEl = document.getElementById('conn-status');
+    const players = {};
+
+    if (typeof Peer === 'undefined') {
+      statusEl.innerText = '❌ Missing peerjs.min.js in folder!';
+      statusEl.style.color = '#ff7675';
+    } else {
+      const peer = new Peer(`aidnd-${roomCode}`);
+      peer.on('open', () => {
+        statusEl.innerText = '🟢 Ready for phones to join!';
+        statusEl.style.color = '#55efc4';
+      });
+      peer.on('error', err => {
+        statusEl.innerText = `❌ Lobby Error: ${err.type}`;
+        statusEl.style.color = '#ff7675';
+      });
+      peer.on('connection', conn => {
+        conn.on('data', async data => {
+          if (data.type === 'JOIN') {
+            players[conn.peer] = data.name;
+            document.getElementById('player-list').innerText = Object.values(players).join(', ');
+            addLog(`🟢 <b>${data.name}</b> joined the party!`);
+          }
+          if (data.type === 'PROMPT') {
+            addLog(`💬 <b>${data.name}:</b> "${data.text}"`);
+            await processLocalAI(data.name, data.text);
+          }
+        });
+      });
+    }
+
+    // 3. GAME STATE & 60FPS HTML5 CANVAS MAP
+    const canvas = document.getElementById('map');
+    const ctx = canvas.getContext('2d');
+    const TILE = 80;
+
+    const gameState = {
+      entities: {
+        hero:   { id: "hero",   name: "Hero",       x: 2, y: 4, hp: 30, maxHp: 30, color: "#00cec9", emoji: "🧙" },
+        goblin: { id: "goblin", name: "Goblin",     x: 6, y: 4, hp: 20, maxHp: 20, color: "#d63031", emoji: "👺" },
+        barrel: { id: "barrel", name: "Oil Barrel", x: 5, y: 4, hp: 5,  maxHp: 5,  color: "#e17055", emoji: "🛢️" }
+      }
+    };
+    const floatingTexts = [];
+
+    function draw() {
+      ctx.clearRect(0, 0, 640, 640);
+
+      for (let x = 0; x < 8; x++) {
+        for (let y = 0; y < 8; y++) {
+          ctx.fillStyle = (x + y) % 2 === 0 ? '#1e1e2e' : '#242436';
+          ctx.fillRect(x * TILE + 2, y * TILE + 2, TILE - 4, TILE - 4);
+        }
+      }
+
+      Object.values(gameState.entities).forEach(ent => {
+        const cx = ent.x * TILE + TILE / 2;
+        const cy = ent.y * TILE + TILE / 2;
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, 28, 0, Math.PI * 2);
+        ctx.fillStyle = ent.color;
+        ctx.fill();
+
+        ctx.font = '28px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(ent.emoji, cx, cy - 2);
+
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.fillRect(cx - 36, cy + 20, 72, 16);
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.fillText(`${ent.name} (${ent.hp})`, cx, cy + 28);
+      });
+
+      for (let i = floatingTexts.length - 1; i >= 0; i--) {
+        const ft = floatingTexts[i];
+        ctx.font = 'bold 20px sans-serif';
+        ctx.fillStyle = ft.color;
+        ctx.fillText(ft.msg, ft.x, ft.y);
+        ft.y -= 1;
+        ft.life--;
+        if (ft.life <= 0) floatingTexts.splice(i, 1);
+      }
+
+      requestAnimationFrame(draw);
+    }
+    draw();
+
+    function spawnFloat(gridX, gridY, msg, color = '#ff7675') {
+      floatingTexts.push({ x: gridX * TILE + TILE / 2, y: gridY * TILE + 20, msg, color, life: 90 });
+    }
+
+    // 4. LOCAL OLLAMA AI (RUNS PRIVATELY ON YOUR PC)
+    async function processLocalAI(playerName, userPrompt) {
+      const model = document.getElementById('model-name').value.trim() || 'llama3.1';
+      addLog(`⏳ <em>Thinking locally...</em>`);
+
+      const systemPrompt = `You are a tactical RPG game engine. Current map entities (8x8 grid, 0-7): ${JSON.stringify(gameState.entities)}.
+Player "${playerName}" acts: "${userPrompt}".
+Respond ONLY with valid JSON matching this schema:
+{
+  "narration": "Short dramatic description of what happens (1-2 sentences)",
+  "actions": [
+    { "type": "MOVE", "id": "hero", "x": 3, "y": 4 },
+    { "type": "DAMAGE", "id": "goblin", "amount": 10 },
+    { "type": "DESTROY", "id": "barrel" }
+  ]
+}
+Allowed action types: MOVE (id, x, y), DAMAGE (id, amount), HEAL (id, amount), DESTROY (id). Be logical with physics.`;
+
+      try {
+        const res = await fetch('http://localhost:11434/api/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model, prompt: systemPrompt, format: 'json', stream: false })
+        });
+        const data = await res.json();
+        const result = JSON.parse(data.response);
+
+        addLog(`🎲 <b>GM:</b> ${result.narration}`);
+        executeMapActions(result.actions || []);
+      } catch (err) {
+        addLog(`❌ Local AI Error: Make sure Ollama is running with OLLAMA_ORIGINS=* (${err.message})`);
+      }
+    }
+
+    function executeMapActions(actions) {
+      actions.forEach(act => {
+        const ent = gameState.entities[act.id];
+        if (!ent) return;
+
+        if (act.type === 'MOVE') {
+          ent.x = Math.max(0, Math.min(7, act.x));
+          ent.y = Math.max(0, Math.min(7, act.y));
+        }
+        if (act.type === 'DAMAGE') {
+          ent.hp = Math.max(0, ent.hp - act.amount);
+          spawnFloat(ent.x, ent.y, `-${act.amount} HP`, '#ff7675');
+        }
+        if (act.type === 'HEAL') {
+          ent.hp = Math.min(ent.maxHp, ent.hp + act.amount);
+          spawnFloat(ent.x, ent.y, `+${act.amount} HP`, '#55efc4');
+        }
+        if (act.type === 'DESTROY') {
+          spawnFloat(ent.x, ent.y, `💥 BOOM!`, '#fdcb6e');
+          delete gameState.entities[act.id];
+        }
+      });
+    }
+
+    function addLog(html) {
+      const log = document.getElementById('log');
+      log.innerHTML += `<p style="margin:8px 0">${html}</p>`;
+      log.scrollTop = log.scrollHeight;
+    }
+  </script>
+</body>
+</html>
